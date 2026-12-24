@@ -58,6 +58,11 @@ func handleLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The JSON payload carries timeout in seconds; normalize it to a
+	// duration so QueryFlags.Timeout means the same here as on the CLI,
+	// where it is unmarshaled from a duration string.
+	qFlags.Timeout *= time.Second
+
 	app.QueryFlags = qFlags
 	// Load fallbacks.
 	app.LoadFallbacks()
@@ -91,7 +96,7 @@ func handleLookup(w http.ResponseWriter, r *http.Request) {
 		UseHTTP3:           app.QueryFlags.UseHTTP3,
 		SearchList:         app.ResolverOpts.SearchList,
 		Ndots:              app.ResolverOpts.Ndots,
-		Timeout:            app.QueryFlags.Timeout * time.Second,
+		Timeout:            app.QueryFlags.Timeout,
 		Logger:             app.Logger,
 		InsecureSkipVerify: app.QueryFlags.InsecureSkipVerify,
 		TLSHostname:        app.QueryFlags.TLSHostname,

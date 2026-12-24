@@ -656,11 +656,26 @@ func (app *App) loadAuthoritativeNameserver(domain string) error {
 	}
 	resolver := net.JoinHostPort(systemServers[0], models.DefaultUDPPort)
 
-	c := &dns.Client{Timeout: 5 * time.Second}
+	return app.loadAuthoritativeNameserverFrom(domain, resolver)
+}
+
+// loadAuthoritativeNameserverFrom runs the SOA/NS bootstrap against the given
+// recursive resolver. Split from loadAuthoritativeNameserver so tests can
+// point the bootstrap at a local server instead of the system resolver.
+func (app *App) loadAuthoritativeNameserverFrom(domain, resolver string) error {
+	// The bootstrap queries honour the configured query timeout, like the
+	// lookup that follows them. Callers that never set one (the web UI sends
+	// no timeout) fall back to the CLI default.
+	timeout := app.QueryFlags.Timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+
+	c := &dns.Client{Timeout: timeout}
 	// Bind the bootstrap queries to the configured source address, like the
 	// resolver queries themselves.
 	if app.QueryFlags.SourceAddr != "" {
-		dialer, err := resolvers.NewSourceDialer("udp", app.QueryFlags.SourceAddr, 5*time.Second)
+		dialer, err := resolvers.NewSourceDialer("udp", app.QueryFlags.SourceAddr, timeout)
 		if err != nil {
 			return err
 		}

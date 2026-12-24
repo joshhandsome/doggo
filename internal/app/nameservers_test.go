@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/mr-karan/doggo/pkg/models"
@@ -180,6 +181,75 @@ func TestLoadAuthoritativeNameserverUsesDelegatedNS(t *testing.T) {
 		}
 	}
 	t.Logf("resolved authoritative NS for amazon.com: %v", app.Nameservers)
+}
+
+// TestLoadAuthoritativeNameserverHonoursTimeout verifies the SOA/NS bootstrap
+// queries use the configured query timeout instead of a fixed wait: a short
+// timeout gives up on a slow bootstrap answer, a long one waits for it.
+func TestLoadAuthoritativeNameserverHonoursTimeout(t *testing.T) {
+	startServer := func(t *testing.T, delaySOA, delayNS time.Duration) string {
+		t.Helper()
+		conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("ListenPacket: %v", err)
+		}
+		ready := make(chan struct{})
+		server := &dns.Server{
+			PacketConn:        conn,
+			NotifyStartedFunc: func() { close(ready) },
+			Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+				response := new(dns.Msg)
+				response.SetReply(req)
+				switch req.Question[0].Qtype {
+				case dns.TypeSOA:
+					time.Sleep(delaySOA)
+					response.Ns = []dns.RR{&dns.SOA{
+						Hdr:  dns.RR_Header{Name: "example.test.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+						Ns:   "ns1.example.test.",
+						Mbox: "hostmaster.example.test.",
+					}}
+				case dns.TypeNS:
+					time.Sleep(delayNS)
+					response.Answer = []dns.RR{&dns.NS{
+						Hdr: dns.RR_Header{Name: "example.test.", Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: 60},
+						Ns:  "ns1.example.test.",
+					}}
+				}
+				_ = w.WriteMsg(response)
+			}),
+		}
+		go func() { _ = server.ActivateAndServe() }()
+		<-ready
+		t.Cleanup(func() { _ = server.Shutdown() })
+		return conn.LocalAddr().String()
+	}
+
+	t.Run("short timeout gives up on slow NS answer", func(t *testing.T) {
+		resolver := startServer(t, 0, 500*time.Millisecond)
+		app := newTestApp()
+		app.QueryFlags.Timeout = 100 * time.Millisecond
+
+		start := time.Now()
+		err := app.loadAuthoritativeNameserverFrom("www.example.test", resolver)
+		if err == nil {
+			t.Fatal("expected a timeout error, got nil")
+		}
+		if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+			t.Fatalf("bootstrap waited %v, want it to give up at the 100ms timeout", elapsed)
+		}
+	})
+
+	t.Run("long timeout waits for slow SOA answer", func(t *testing.T) {
+		resolver := startServer(t, 300*time.Millisecond, 0)
+		app := newTestApp()
+		app.QueryFlags.Timeout = 2 * time.Second
+
+		if err := app.loadAuthoritativeNameserverFrom("www.example.test", resolver); err != nil {
+			t.Fatalf("loadAuthoritativeNameserverFrom: %v", err)
+		}
+		want := []models.Nameserver{{Address: "ns1.example.test:53", Type: models.UDPResolver}}
+		assertNameservers(t, app.Nameservers, want)
+	})
 }
 
 func assertNameservers(t *testing.T, got, want []models.Nameserver) {
