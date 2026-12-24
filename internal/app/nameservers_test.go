@@ -231,11 +231,25 @@ func TestLoadAuthoritativeNameserverHonoursTimeout(t *testing.T) {
 
 		start := time.Now()
 		err := app.loadAuthoritativeNameserverFrom("www.example.test", resolver)
-		if err == nil {
-			t.Fatal("expected a timeout error, got nil")
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("expected an NS timeout, got %v", err)
 		}
 		if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
 			t.Fatalf("bootstrap waited %v, want it to give up at the 100ms timeout", elapsed)
+		}
+	})
+
+	t.Run("short timeout gives up on slow SOA answers", func(t *testing.T) {
+		resolver := startServer(t, 500*time.Millisecond, 0)
+		app := newTestApp()
+		app.QueryFlags.Timeout = 100 * time.Millisecond
+
+		// closestZone retries each parent after a timeout and reports
+		// zone discovery failure once all candidates are exhausted.
+		err := app.loadAuthoritativeNameserverFrom("www.example.test", resolver)
+		if err == nil || !strings.Contains(err.Error(), "no authoritative zone found") {
+			t.Fatalf("expected zone discovery to fail after SOA timeouts, got %v", err)
 		}
 	})
 
